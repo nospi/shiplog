@@ -1,0 +1,9 @@
+__pycache__/
+*.egg-info/
+*.pyc
+dist/
+build/
+.eggs/
+*.egg
+.env
+resume-extract.md
