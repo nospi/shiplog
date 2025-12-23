@@ -1,4 +1,4 @@
-"""Command-line interface for resume-scanner."""
+"""Command-line interface for shiplog."""
 
 import sys
 from pathlib import Path
@@ -63,7 +63,7 @@ def main(
 
     Example:
 
-        resume-scanner ~/Projects/my-app -b main -a "John" -o resume.md
+        shiplog ~/Projects/my-app -b main -a "John" -o resume.md
     """
     repo = Path(repo_path).resolve()
     branches = list(branch) if branch else None

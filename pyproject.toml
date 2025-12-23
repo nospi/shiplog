@@ -1,7 +1,7 @@
 [project]
-name = "resume-scanner"
+name = "shiplog"
 version = "0.1.0"
-description = "Extract career accomplishments from git repos, Jira, and ClickUp to generate resume sections"
+description = "Extract career accomplishments from git repos to generate portfolio content"
 requires-python = ">=3.10"
 dependencies = [
     "click>=8.0",
@@ -12,7 +12,10 @@ dependencies = [
 dev = ["pytest", "pytest-cov"]
 
 [project.scripts]
-resume-scanner = "resume_scanner.cli:main"
+shiplog = "shiplog.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["shiplog*"]
 
 [build-system]
 requires = ["setuptools>=61.0"]

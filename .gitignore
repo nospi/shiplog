@@ -6,4 +6,5 @@ build/
 .eggs/
 *.egg
 .env
-resume-extract.md
+extracts/
+*-extract.md
