@@ -1,8 +1,6 @@
 """Tech stack detection from repository files."""
 
-import re
 from pathlib import Path
-from typing import Optional
 
 from ..models import TechStack
 
@@ -30,12 +28,10 @@ EXTENSION_TO_LANGUAGE = {
     ".html": "HTML",
     ".css": "CSS",
     ".scss": "SCSS",
-    ".json": "JSON",
-    ".yaml": "YAML",
-    ".yml": "YAML",
-    ".xml": "XML",
-    ".md": "Markdown",
 }
+# Data and markup formats (.json, .yaml, .xml, .md) are deliberately absent:
+# they are not languages worth claiming on a resume. Anything not mapped here
+# is ignored.
 
 
 class TechStackAnalyser:
@@ -72,27 +68,9 @@ class TechStackAnalyser:
         """Map file extensions to languages with counts."""
         languages: dict[str, int] = {}
 
-        # Ignore non-code extensions
-        ignore_extensions = {
-            ".json",
-            ".yaml",
-            ".yml",
-            ".xml",
-            ".md",
-            ".txt",
-            ".gitignore",
-            ".editorconfig",
-            ".png",
-            ".jpg",
-            ".svg",
-            ".ico",
-        }
-
         for ext, count in extensions.items():
-            if ext in ignore_extensions:
-                continue
-            if ext in EXTENSION_TO_LANGUAGE:
-                lang = EXTENSION_TO_LANGUAGE[ext]
+            lang = EXTENSION_TO_LANGUAGE.get(ext)
+            if lang:
                 languages[lang] = languages.get(lang, 0) + count
 
         # Sort by count descending

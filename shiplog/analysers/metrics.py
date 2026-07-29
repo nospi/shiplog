@@ -36,7 +36,7 @@ class MetricsCalculator:
             bugs_fixed=fixes,
             refactors_completed=refactors,
             prs_merged=prs,
-            tickets_closed=len(analysis.tickets_referenced),
+            tickets_referenced=len(analysis.tickets_referenced),
             lines_added=analysis.total_insertions,
             lines_removed=analysis.total_deletions,
             files_modified=files_modified,

@@ -22,14 +22,30 @@ CONVENTIONAL_COMMIT_RE = re.compile(
 # Ticket reference pattern (e.g., SMA-123, CLZR-456)
 TICKET_REF_RE = re.compile(r"\b([A-Z]{2,}-\d+)\b")
 
+# NUL prefixes every commit header so header lines can never be confused with
+# numstat lines or the blank line git emits between the two. Neither filenames
+# nor numstat output can contain NUL. Unit separator splits the header fields:
+# safe against "|" in author names and subjects, which would otherwise land in
+# the wrong fields.
+RECORD_SEP = "\x00"
+FIELD_SEP = "\x1f"
+# Git's own escapes for those bytes. The separators cannot be written literally
+# here: argv strings are NUL-terminated, so a real NUL cannot survive exec.
+HEADER_FIELDS = ("%H", "%P", "%an", "%ae", "%aI", "%s")
+LOG_FORMAT = "%x00" + "%x1f".join(HEADER_FIELDS)
+
 
 class GitExtractor:
     """Extract commit data from a git repository."""
 
     def __init__(self, repo_path: Path):
         self.repo_path = Path(repo_path).resolve()
-        if not (self.repo_path / ".git").exists():
-            raise ValueError(f"Not a git repository: {repo_path}")
+        try:
+            self._run_git("rev-parse", "--git-dir")
+        except subprocess.CalledProcessError as e:
+            raise ValueError(f"Not a git repository: {repo_path}") from e
+        except FileNotFoundError as e:
+            raise ValueError("git executable not found on PATH") from e
 
     def _run_git(self, *args: str) -> str:
         """Run a git command and return stdout."""
@@ -59,13 +75,7 @@ class GitExtractor:
         Returns:
             List of parsed Commit objects
         """
-        # Build git log command
-        # Format: hash|author_name|author_email|date|subject
-        log_format = "%H|%an|%ae|%aI|%s"
-        cmd = ["log", f"--format={log_format}", "--numstat"]
-
-        if branches:
-            cmd.extend(branches)
+        cmd = ["log", f"--format={LOG_FORMAT}", "--numstat"]
 
         if author:
             cmd.append(f"--author={author}")
@@ -76,93 +86,77 @@ class GitExtractor:
         if until:
             cmd.append(f"--until={until}")
 
+        if branches:
+            cmd.extend(branches)
+
+        # Terminate revisions so a branch sharing a name with a file is never
+        # read as a pathspec.
+        cmd.append("--")
+
         output = self._run_git(*cmd)
         return self._parse_log_output(output)
 
     def _parse_log_output(self, output: str) -> list[Commit]:
-        """Parse git log --numstat output into Commit objects."""
-        commits = []
-        current_commit = None
-        files_changed = []
-        insertions = 0
-        deletions = 0
+        """Parse git log --numstat output into Commit objects.
+
+        Git emits a blank line between each commit header and its numstat
+        block, so headers are identified by the NUL record separator rather
+        than by position.
+        """
+        commits: list[Commit] = []
+        current: Optional[Commit] = None
 
         for line in output.split("\n"):
-            line = line.strip()
-
-            if not line:
-                # Empty line - end of file stats for current commit
-                if current_commit:
-                    current_commit.files_changed = files_changed
-                    current_commit.insertions = insertions
-                    current_commit.deletions = deletions
-                    commits.append(current_commit)
-                    current_commit = None
-                    files_changed = []
-                    insertions = 0
-                    deletions = 0
+            if line.startswith(RECORD_SEP):
+                current = self._parse_header(line[len(RECORD_SEP) :])
+                if current:
+                    commits.append(current)
                 continue
 
-            # Check if this is a commit line (hash|author|email|date|subject)
-            parts = line.split("|", 4)
-            if len(parts) == 5 and len(parts[0]) == 40:
-                # Save previous commit if exists
-                if current_commit:
-                    current_commit.files_changed = files_changed
-                    current_commit.insertions = insertions
-                    current_commit.deletions = deletions
-                    commits.append(current_commit)
-                    files_changed = []
-                    insertions = 0
-                    deletions = 0
+            if current is None:
+                continue
 
-                hash_val, author_name, author_email, date_str, message = parts
-
-                # Fix Z suffix for Python 3.10 compatibility
-                if date_str.endswith("Z"):
-                    date_str = date_str[:-1] + "+00:00"
-
-                # Parse conventional commit
-                commit_type, scope, description = self._parse_conventional_commit(message)
-
-                # Extract ticket references
-                ticket_refs = TICKET_REF_RE.findall(message)
-
-                # Check if merge commit
-                is_merge = message.lower().startswith("merge ")
-
-                current_commit = Commit(
-                    hash=hash_val,
-                    author_name=author_name,
-                    author_email=author_email,
-                    date=datetime.fromisoformat(date_str),
-                    message=message,
-                    commit_type=commit_type,
-                    scope=scope,
-                    description=description or message,
-                    ticket_refs=ticket_refs,
-                    is_merge=is_merge,
-                )
-            else:
-                # This should be numstat line: insertions deletions filename
-                stat_parts = line.split("\t")
-                if len(stat_parts) == 3:
-                    ins, dels, filename = stat_parts
-                    files_changed.append(filename)
-                    try:
-                        insertions += int(ins) if ins != "-" else 0
-                        deletions += int(dels) if dels != "-" else 0
-                    except ValueError:
-                        pass  # Binary files show "-" for stats
-
-        # Don't forget the last commit
-        if current_commit:
-            current_commit.files_changed = files_changed
-            current_commit.insertions = insertions
-            current_commit.deletions = deletions
-            commits.append(current_commit)
+            # numstat line: insertions\tdeletions\tfilename
+            stat_parts = line.rstrip("\r").split("\t")
+            if len(stat_parts) != 3:
+                continue
+            ins, dels, filename = stat_parts
+            current.files_changed.append(filename)
+            # Binary files report "-" for both counts.
+            current.insertions += int(ins) if ins.isdigit() else 0
+            current.deletions += int(dels) if dels.isdigit() else 0
 
         return commits
+
+    def _parse_header(self, header: str) -> Optional[Commit]:
+        """Build a Commit from a log header line, or None if malformed."""
+        parts = header.split(FIELD_SEP)
+        if len(parts) != len(HEADER_FIELDS):
+            return None
+
+        hash_val, parents, author_name, author_email, date_str, message = parts
+
+        # Fix Z suffix for Python 3.10 compatibility
+        if date_str.endswith("Z"):
+            date_str = date_str[:-1] + "+00:00"
+
+        commit_type, scope, description = self._parse_conventional_commit(message)
+
+        return Commit(
+            hash=hash_val,
+            author_name=author_name,
+            author_email=author_email,
+            date=datetime.fromisoformat(date_str),
+            message=message,
+            commit_type=commit_type,
+            scope=scope,
+            description=description or message,
+            ticket_refs=TICKET_REF_RE.findall(message),
+            # More than one parent means a merge; the subject text is not a
+            # reliable signal (squash merges, subjects merely mentioning
+            # "merge").
+            is_merge=len(parents.split()) > 1,
+        )
 
     def _parse_conventional_commit(
         self, message: str
@@ -185,12 +179,11 @@ class GitExtractor:
         """Count files by extension for tech stack detection.
 
         Args:
-            branches: Branches to check (uses first one, or current)
+            branches: Branches to check (uses the first one, or current)
 
         Returns:
             Dict mapping extension to count
         """
-        # Get file list from the specified branch
         branch = branches[0] if branches else "HEAD"
 
         try:
@@ -202,8 +195,7 @@ class GitExtractor:
         for line in output.strip().split("\n"):
             if not line:
                 continue
-            path = Path(line)
-            ext = path.suffix.lower()
+            ext = Path(line).suffix.lower()
             if ext:
                 extensions[ext] = extensions.get(ext, 0) + 1
 
@@ -236,38 +228,20 @@ class GitExtractor:
                 continue
             filename = Path(line).name
             for pattern in project_file_patterns:
-                if pattern.startswith("*"):
-                    if filename.endswith(pattern[1:]):
-                        try:
-                            content = self._run_git("show", f"{branch}:{line}")
-                            project_files[line] = content
-                        except subprocess.CalledProcessError:
-                            pass
-                elif filename == pattern:
-                    try:
-                        content = self._run_git("show", f"{branch}:{line}")
-                        project_files[line] = content
-                    except subprocess.CalledProcessError:
-                        pass
+                matches = (
+                    filename.endswith(pattern[1:])
+                    if pattern.startswith("*")
+                    else filename == pattern
+                )
+                if not matches:
+                    continue
+                try:
+                    project_files[line] = self._run_git("show", f"{branch}:{line}")
+                except subprocess.CalledProcessError:
+                    pass
+                break
 
         return project_files
-
-    def get_merge_count(
-        self,
-        branches: Optional[list[str]] = None,
-        author: Optional[str] = None,
-    ) -> int:
-        """Count merge commits (proxy for PR count)."""
-        cmd = ["log", "--merges", "--oneline"]
-
-        if branches:
-            cmd.extend(branches)
-
-        if author:
-            cmd.append(f"--author={author}")
-
-        output = self._run_git(*cmd)
-        return len([line for line in output.strip().split("\n") if line])
 
     def get_repo_name(self) -> str:
         """Get the repository name from the path."""

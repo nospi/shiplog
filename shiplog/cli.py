@@ -1,5 +1,6 @@
 """Command-line interface for shiplog."""
 
+import subprocess
 import sys
 from pathlib import Path
 from typing import Optional
@@ -87,8 +88,12 @@ def main(
         )
         click.echo(f"  Found {len(commits)} commits")
 
-        # Get file extensions and project files for tech stack detection
+        # Get file extensions and project files for tech stack detection.
+        # Commits span every requested branch, but the file tree can only be
+        # read from one — the first branch given, or HEAD.
         click.echo("\nDetecting tech stack...")
+        if branches and len(branches) > 1:
+            click.echo(f"  (tech stack read from '{branches[0]}' only)")
         file_extensions = git_extractor.get_file_extensions(branches)
         project_files = git_extractor.get_project_files(
             branches[0] if branches else "HEAD"
@@ -114,6 +119,8 @@ def main(
         metrics_calc = MetricsCalculator()
         metrics = metrics_calc.calculate(commits, commit_analysis)
 
+        problem_domains = commit_analyser.infer_problem_domains(commit_analysis)
+
         # Build resume data
         resume_data = ResumeData(
             repo_name=git_extractor.get_repo_name(),
@@ -121,6 +128,7 @@ def main(
             tech_stack=tech_stack,
             commit_analysis=commit_analysis,
             metrics=metrics,
+            problem_domains=problem_domains,
         )
 
         # Generate markdown
@@ -140,9 +148,15 @@ def main(
     except ValueError as e:
         click.echo(f"Error: {e}", err=True)
         sys.exit(1)
-    except Exception as e:
-        click.echo(f"Unexpected error: {e}", err=True)
-        raise
+    except subprocess.CalledProcessError as e:
+        # git's own stderr says far more than the exit code does — an unknown
+        # branch name, a corrupt repo, a bad date format.
+        detail = (e.stderr or "").strip() or f"git exited with status {e.returncode}"
+        click.echo(f"Error: {detail}", err=True)
+        sys.exit(1)
+    except OSError as e:
+        click.echo(f"Error: {e}", err=True)
+        sys.exit(1)
 
 
 if __name__ == "__main__":

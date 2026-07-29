@@ -1,7 +1,6 @@
 """Resume markdown output generation."""
 
 from datetime import datetime
-from typing import Optional
 
 from ..models import (
     CommitAnalysis,
@@ -36,11 +35,7 @@ class MarkdownGenerator:
         lines.extend(self._achievements_section(data.metrics, data.commit_analysis))
 
         # Problem Domains
-        from ..analysers.commits import CommitAnalyser
-
-        analyser = CommitAnalyser()
-        domains = analyser.infer_problem_domains(data.commit_analysis, data.jira_issues)
-        lines.extend(self._domains_section(domains))
+        lines.extend(self._domains_section(data.problem_domains))
 
         # Commit activity breakdown
         lines.extend(self._commit_breakdown(data.commit_analysis))

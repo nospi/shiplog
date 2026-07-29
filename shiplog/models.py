@@ -57,7 +57,9 @@ class DeliveryMetrics:
     bugs_fixed: int = 0
     refactors_completed: int = 0
     prs_merged: int = 0
-    tickets_closed: int = 0
+    # Tickets named in commit messages. Referenced is not closed — do not
+    # report these as completed work.
+    tickets_referenced: int = 0
     lines_added: int = 0
     lines_removed: int = 0
     files_modified: int = 0
@@ -73,7 +75,7 @@ class DeliveryMetrics:
             bullets.append(f"Completed {self.refactors_completed} refactoring initiatives")
         if self.prs_merged:
             bullets.append(f"Merged {self.prs_merged} pull requests through code review")
-        if self.lines_added and self.lines_removed:
+        if self.lines_added or self.lines_removed:
             net = self.lines_added - self.lines_removed
             if net > 0:
                 bullets.append(f"Net {net:,} lines of code added across {self.files_modified} files")
@@ -103,4 +105,5 @@ class ResumeData:
     tech_stack: TechStack
     commit_analysis: CommitAnalysis
     metrics: DeliveryMetrics
+    problem_domains: list[str] = field(default_factory=list)
     jira_issues: dict[str, JiraIssue] = field(default_factory=dict)
